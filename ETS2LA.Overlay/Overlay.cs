@@ -11,6 +11,7 @@ using HexaGen.Runtime;
 using GLFWwindowPtr = Hexa.NET.GLFW.GLFWwindowPtr;
 
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Numerics;
 using Avalonia.Data;
 
@@ -33,6 +34,148 @@ public enum FontStyle
 
 public class OverlayHandler
 {
+#if WINDOWS
+    private const int GwlExStyle = -20;
+    private const int WsExLayered = 0x00080000;
+    private const int WsExTopmost = 0x00000008;
+    private const int WsExTransparent = 0x00000020;
+    private const int WsExToolWindow = 0x00000080;
+    private const int WsPopup = unchecked((int)0x80000000);
+    private const int SwShowNoActivate = 4;
+    private const byte AcSrcOver = 0;
+    private const byte AcSrcAlpha = 1;
+    private const int UlwAlpha = 0x00000002;
+    private const uint DibRgbColors = 0;
+    private const uint BiRgb = 0;
+    private const int VkLButton = 0x01;
+    private const int VkRButton = 0x02;
+    private const int VkMButton = 0x04;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Point
+    {
+        public int X;
+        public int Y;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Size
+    {
+        public int Cx;
+        public int Cy;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BlendFunction
+    {
+        public byte BlendOp;
+        public byte BlendFlags;
+        public byte SourceConstantAlpha;
+        public byte AlphaFormat;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BitmapInfoHeader
+    {
+        public uint Size;
+        public int Width;
+        public int Height;
+        public ushort Planes;
+        public ushort BitCount;
+        public uint Compression;
+        public uint SizeImage;
+        public int XPelsPerMeter;
+        public int YPelsPerMeter;
+        public uint ClrUsed;
+        public uint ClrImportant;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BitmapInfo
+    {
+        public BitmapInfoHeader Header;
+        public uint Colors;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint GetDC(nint hwnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern int ReleaseDC(nint hwnd, nint hdc);
+
+    [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern nint CreateWindowExW(
+        int exStyle,
+        string className,
+        string windowName,
+        int style,
+        int x,
+        int y,
+        int width,
+        int height,
+        nint parent,
+        nint menu,
+        nint instance,
+        nint param);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DestroyWindow(nint hwnd);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool ShowWindow(nint hwnd, int command);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out Point point);
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int virtualKey);
+
+    [DllImport("user32.dll", SetLastError = true, EntryPoint = "GetWindowLongPtrW")]
+    private static extern nint GetWindowLongPtr(nint hwnd, int index);
+
+    [DllImport("user32.dll", SetLastError = true, EntryPoint = "SetWindowLongPtrW")]
+    private static extern nint SetWindowLongPtr(nint hwnd, int index, nint value);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UpdateLayeredWindow(
+        nint hwnd,
+        nint hdcDst,
+        ref Point pptDst,
+        ref Size psize,
+        nint hdcSrc,
+        ref Point pptSrc,
+        uint crKey,
+        ref BlendFunction pblend,
+        uint dwFlags);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern nint CreateCompatibleDC(nint hdc);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteDC(nint hdc);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern nint SelectObject(nint hdc, nint obj);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteObject(nint obj);
+
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern nint CreateDIBSection(
+        nint hdc,
+        ref BitmapInfo bmi,
+        uint usage,
+        out nint bits,
+        nint section,
+        uint offset);
+#endif
+
     private static readonly Lazy<OverlayHandler> _instance = new(() => new OverlayHandler());
     public static OverlayHandler Current => _instance.Value;
 
@@ -68,6 +211,25 @@ public class OverlayHandler
     private ImPlotContextPtr ImPlotContext;
     private ImGuiIOPtr io;
     private GL gl;
+#if WINDOWS
+    private int windowWidth;
+    private int windowHeight;
+    private uint layeredFramebuffer;
+    private uint layeredTexture;
+    private byte[]? layeredReadback;
+    private nint screenDc;
+    private nint memoryDc;
+    private nint dibBitmap;
+    private nint oldDibBitmap;
+    private nint dibBits;
+    private nint layeredWindow;
+    private int dibWidth;
+    private int dibHeight;
+    private bool imguiReady;
+    private bool layeredWindowAcceptsInput;
+    private bool warnedLayeredWindowFailure;
+    private readonly bool[] windowsMouseButtons = new bool[3];
+#endif
 
     public OverlayHandler()
     {
@@ -105,6 +267,10 @@ public class OverlayHandler
         }
         GLFW.MakeContextCurrent(glfwWindow);
         gl = new GL(new BindingsContext(glfwWindow));
+
+#if WINDOWS
+        InitWindowsLayeredOverlay();
+#endif
         
         if (!InitImGui())
         {
@@ -141,6 +307,9 @@ public class OverlayHandler
                 # endif
                 
                 bgOpacityTarget = 0.0f;
+#if WINDOWS
+                SetWindowsLayeredOverlayInput(false);
+#endif
             }
             else 
             {
@@ -148,6 +317,9 @@ public class OverlayHandler
                 GLFW.SetWindowAttrib(glfwWindow, GLFW.GLFW_MOUSE_PASSTHROUGH, 0);
                 # endif
                 bgOpacityTarget = 0.5f;
+#if WINDOWS
+                SetWindowsLayeredOverlayInput(true);
+#endif
             }
             InteractionStopwatch.Stop();
 
@@ -168,6 +340,9 @@ public class OverlayHandler
 
             ImGuiImplOpenGL3.NewFrame();
             ImGuiImplGLFW.NewFrame();
+#if WINDOWS
+            UpdateWindowsLayeredOverlayInput();
+#endif
             ImGui.NewFrame();
             NewFrameStopwatch.Stop();
 
@@ -194,11 +369,16 @@ public class OverlayHandler
 
             Stopwatch RenderStopwatch = Stopwatch.StartNew();
             ImGui.Render();
+            ImDrawDataPtr drawData = ImGui.GetDrawData();
 
+#if WINDOWS
+            RenderWindowsLayeredFrame(drawData);
+#else
             gl.ClearColor(0f, 0f, 0f, bgOpacityTarget);
             gl.Clear(GLClearBufferMask.ColorBufferBit);
             
-            ImGuiImplOpenGL3.RenderDrawData(ImGui.GetDrawData());
+            ImGuiImplOpenGL3.RenderDrawData(drawData);
+#endif
             RenderStopwatch.Stop();
 
             Stopwatch UpdatePlatformWindowsStopwatch = Stopwatch.StartNew();
@@ -210,8 +390,12 @@ public class OverlayHandler
             UpdatePlatformWindowsStopwatch.Stop();
 
             Stopwatch SwapBuffersStopwatch = Stopwatch.StartNew();
+#if WINDOWS
+            gl.Flush();
+#else
             GLFW.SwapInterval(0); // disable vsync
             GLFW.SwapBuffers(glfwWindow);
+#endif
             SwapBuffersStopwatch.Stop();
 
             double remaining = next - fs.Elapsed.TotalMilliseconds;
@@ -241,12 +425,258 @@ public class OverlayHandler
         ImGuiImplGLFW.Shutdown();
         ImGuiImplGLFW.SetCurrentContext(null);
         ImGui.DestroyContext();
+#if WINDOWS
+        CleanupWindowsLayeredOverlay();
+#endif
         gl.Dispose();
 
         // Clean up and terminate GLFW
         GLFW.DestroyWindow(glfwWindow);
         GLFW.Terminate();
     }
+
+#if WINDOWS
+    private void InitWindowsLayeredOverlay()
+    {
+        int exStyle = WsExLayered | WsExTopmost | WsExToolWindow | WsExTransparent;
+        layeredWindow = CreateWindowExW(exStyle, "STATIC", "ETS2LA overlay", WsPopup, 1, 1, windowWidth, windowHeight, nint.Zero, nint.Zero, nint.Zero, nint.Zero);
+        if (layeredWindow == nint.Zero)
+            Logger.Error($"Failed to create Windows layered overlay window. Win32 error: {Marshal.GetLastWin32Error()}");
+        else
+            ShowWindow(layeredWindow, SwShowNoActivate);
+
+        screenDc = GetDC(nint.Zero);
+        if (screenDc != nint.Zero)
+            memoryDc = CreateCompatibleDC(screenDc);
+    }
+
+    private unsafe void RenderWindowsLayeredFrame(ImDrawDataPtr drawData)
+    {
+        if (memoryDc == nint.Zero || !EnsureWindowsLayeredBuffers())
+        {
+            gl.ClearColor(0f, 0f, 0f, bgOpacityTarget);
+            gl.Clear(GLClearBufferMask.ColorBufferBit);
+            ImGuiImplOpenGL3.RenderDrawData(drawData);
+            GLFW.SwapBuffers(glfwWindow);
+            return;
+        }
+
+        gl.BindFramebuffer(GLFramebufferTarget.Framebuffer, layeredFramebuffer);
+        gl.Viewport(0, 0, windowWidth, windowHeight);
+        gl.ClearColor(0f, 0f, 0f, bgOpacityTarget);
+        gl.Clear(GLClearBufferMask.ColorBufferBit);
+        ImGuiImplOpenGL3.RenderDrawData(drawData);
+
+        gl.ReadPixels(0, 0, windowWidth, windowHeight, GLPixelFormat.Rgba, GLPixelType.UnsignedByte, layeredReadback);
+        CopyReadbackToDib();
+        gl.BindFramebuffer(GLFramebufferTarget.Framebuffer, 0);
+
+        if (layeredWindow == nint.Zero)
+            return;
+
+        Point dstPos = new() { X = 1, Y = 1 };
+        Size dstSize = new() { Cx = windowWidth, Cy = windowHeight };
+        Point srcPos = new();
+        BlendFunction blend = new()
+        {
+            BlendOp = AcSrcOver,
+            BlendFlags = 0,
+            SourceConstantAlpha = 255,
+            AlphaFormat = AcSrcAlpha
+        };
+
+        if (!UpdateLayeredWindow(layeredWindow, screenDc, ref dstPos, ref dstSize, memoryDc, ref srcPos, 0, ref blend, UlwAlpha) && !warnedLayeredWindowFailure)
+        {
+            warnedLayeredWindowFailure = true;
+            Logger.Error($"Failed to update Windows layered overlay window. Win32 error: {Marshal.GetLastWin32Error()}");
+        }
+    }
+
+    private void SetWindowsLayeredOverlayInput(bool acceptsInput)
+    {
+        if (layeredWindow == nint.Zero || acceptsInput == layeredWindowAcceptsInput)
+            return;
+
+        long style = GetWindowLongPtr(layeredWindow, GwlExStyle).ToInt64();
+        long nextStyle = acceptsInput ? style & ~WsExTransparent : style | WsExTransparent;
+        SetWindowLongPtr(layeredWindow, GwlExStyle, new nint(nextStyle));
+        layeredWindowAcceptsInput = acceptsInput;
+    }
+
+    private void UpdateWindowsLayeredOverlayInput()
+    {
+        if (!imguiReady)
+            return;
+
+        if (!isInteracting || layeredWindow == nint.Zero)
+        {
+            io.AddMousePosEvent(-float.MaxValue, -float.MaxValue);
+            UpdateWindowsMouseButton(0, false);
+            UpdateWindowsMouseButton(1, false);
+            UpdateWindowsMouseButton(2, false);
+            return;
+        }
+
+        if (GetCursorPos(out Point cursor))
+            io.AddMousePosEvent(cursor.X - 1, cursor.Y - 1);
+
+        UpdateWindowsMouseButton(0, (GetAsyncKeyState(VkLButton) & 0x8000) != 0);
+        UpdateWindowsMouseButton(1, (GetAsyncKeyState(VkRButton) & 0x8000) != 0);
+        UpdateWindowsMouseButton(2, (GetAsyncKeyState(VkMButton) & 0x8000) != 0);
+    }
+
+    private void UpdateWindowsMouseButton(int button, bool isDown)
+    {
+        if (windowsMouseButtons[button] == isDown)
+            return;
+
+        windowsMouseButtons[button] = isDown;
+        io.AddMouseButtonEvent(button, isDown);
+    }
+
+    private unsafe bool EnsureWindowsLayeredBuffers()
+    {
+        if (windowWidth <= 0 || windowHeight <= 0)
+            return false;
+
+        if (layeredFramebuffer != 0 && dibWidth == windowWidth && dibHeight == windowHeight)
+            return true;
+
+        CleanupWindowsLayeredBuffers();
+
+        layeredTexture = gl.GenTexture();
+        gl.BindTexture(GLTextureTarget.Texture2D, layeredTexture);
+        gl.TexImage2D(GLTextureTarget.Texture2D, 0, GLInternalFormat.Rgba, windowWidth, windowHeight, 0, GLPixelFormat.Rgba, GLPixelType.UnsignedByte, null);
+        gl.TexParameteri(GLTextureTarget.Texture2D, GLTextureParameterName.MinFilter, (int)GLTextureMinFilter.Linear);
+        gl.TexParameteri(GLTextureTarget.Texture2D, GLTextureParameterName.MagFilter, (int)GLTextureMagFilter.Linear);
+
+        layeredFramebuffer = gl.GenFramebuffer();
+        gl.BindFramebuffer(GLFramebufferTarget.Framebuffer, layeredFramebuffer);
+        gl.FramebufferTexture2D(GLFramebufferTarget.Framebuffer, GLFramebufferAttachment.ColorAttachment0, GLTextureTarget.Texture2D, layeredTexture, 0);
+        if (gl.CheckFramebufferStatus(GLFramebufferTarget.Framebuffer) != GLEnum.FramebufferComplete)
+        {
+            Logger.Error("Windows layered overlay framebuffer is not complete.");
+            gl.BindFramebuffer(GLFramebufferTarget.Framebuffer, 0);
+            CleanupWindowsLayeredBuffers();
+            return false;
+        }
+        gl.BindFramebuffer(GLFramebufferTarget.Framebuffer, 0);
+
+        layeredReadback = new byte[windowWidth * windowHeight * 4];
+        return EnsureWindowsLayeredDib();
+    }
+
+    private bool EnsureWindowsLayeredDib()
+    {
+        if (memoryDc == nint.Zero)
+            return false;
+
+        BitmapInfo bmi = new()
+        {
+            Header = new BitmapInfoHeader
+            {
+                Size = (uint)Marshal.SizeOf<BitmapInfoHeader>(),
+                Width = windowWidth,
+                Height = -windowHeight,
+                Planes = 1,
+                BitCount = 32,
+                Compression = BiRgb
+            }
+        };
+
+        dibBitmap = CreateDIBSection(memoryDc, ref bmi, DibRgbColors, out dibBits, nint.Zero, 0);
+        if (dibBitmap == nint.Zero || dibBits == nint.Zero)
+        {
+            Logger.Error($"Failed to create Windows layered overlay DIB. Win32 error: {Marshal.GetLastWin32Error()}");
+            return false;
+        }
+
+        oldDibBitmap = SelectObject(memoryDc, dibBitmap);
+        dibWidth = windowWidth;
+        dibHeight = windowHeight;
+        return true;
+    }
+
+    private unsafe void CopyReadbackToDib()
+    {
+        if (layeredReadback == null || dibBits == nint.Zero)
+            return;
+
+        byte* dst = (byte*)dibBits;
+        int stride = windowWidth * 4;
+
+        for (int y = 0; y < windowHeight; y++)
+        {
+            int srcRow = (windowHeight - y - 1) * stride;
+            int dstRow = y * stride;
+
+            for (int x = 0; x < windowWidth; x++)
+            {
+                int src = srcRow + x * 4;
+                int dest = dstRow + x * 4;
+                dst[dest] = layeredReadback[src + 2];
+                dst[dest + 1] = layeredReadback[src + 1];
+                dst[dest + 2] = layeredReadback[src];
+                dst[dest + 3] = layeredReadback[src + 3];
+            }
+        }
+    }
+
+    private void CleanupWindowsLayeredOverlay()
+    {
+        CleanupWindowsLayeredBuffers();
+
+        if (memoryDc != nint.Zero)
+        {
+            DeleteDC(memoryDc);
+            memoryDc = nint.Zero;
+        }
+
+        if (screenDc != nint.Zero)
+        {
+            ReleaseDC(nint.Zero, screenDc);
+            screenDc = nint.Zero;
+        }
+
+        if (layeredWindow != nint.Zero)
+        {
+            DestroyWindow(layeredWindow);
+            layeredWindow = nint.Zero;
+        }
+    }
+
+    private void CleanupWindowsLayeredBuffers()
+    {
+        if (oldDibBitmap != nint.Zero && memoryDc != nint.Zero)
+        {
+            SelectObject(memoryDc, oldDibBitmap);
+            oldDibBitmap = nint.Zero;
+        }
+
+        if (dibBitmap != nint.Zero)
+        {
+            DeleteObject(dibBitmap);
+            dibBitmap = nint.Zero;
+            dibBits = nint.Zero;
+        }
+
+        if (layeredFramebuffer != 0)
+        {
+            gl.DeleteFramebuffer(layeredFramebuffer);
+            layeredFramebuffer = 0;
+        }
+
+        if (layeredTexture != 0)
+        {
+            gl.DeleteTexture(layeredTexture);
+            layeredTexture = 0;
+        }
+
+        layeredReadback = null;
+        dibWidth = 0;
+        dibHeight = 0;
+    }
+#endif
 
     private void OnUIRender()
     {
@@ -470,8 +900,11 @@ public class OverlayHandler
         }
 
         gl.Enable(GLEnableCap.Blend);
-        gl.BlendFunc(GLBlendingFactor.SrcAlpha, GLBlendingFactor.OneMinusSrcAlpha);
+        gl.BlendFuncSeparate(GLBlendingFactor.SrcAlpha, GLBlendingFactor.OneMinusSrcAlpha, GLBlendingFactor.One, GLBlendingFactor.OneMinusSrcAlpha);
         gl.ClearColor(0f, 0f, 0f, 0f); // Transparent background
+#if WINDOWS
+        imguiReady = true;
+#endif
         return true;
     }
 
@@ -505,9 +938,12 @@ public class OverlayHandler
         GLFW.Init();
         GLFW.WindowHint(GLFW.GLFW_CONTEXT_VERSION_MAJOR, 3);
         GLFW.WindowHint(GLFW.GLFW_CONTEXT_VERSION_MINOR, 2);
+#if !WINDOWS
         GLFW.WindowHint(GLFW.GLFW_OPENGL_PROFILE, GLFW.GLFW_OPENGL_CORE_PROFILE);  // 3.2+ only
+#endif
 
         GLFW.WindowHint(GLFW.GLFW_TRANSPARENT_FRAMEBUFFER, 1);  // Transparent
+        GLFW.WindowHint(GLFW.GLFW_ALPHA_BITS, 8);
         GLFW.WindowHint(GLFW.GLFW_DECORATED, 0);                // No window decorations
         GLFW.WindowHint(GLFW.GLFW_FLOATING, 1);                 // Always on top
         GLFW.WindowHint(GLFW.GLFW_FOCUSED, 0);                  // Start unfocused
@@ -521,7 +957,9 @@ public class OverlayHandler
         // NOTE: Width and height set to screen-2
         // If they are set to the screen size, windows does some optimizations that cause the window
         // to go full black when focused. Setting these to -2 seems to prevent that.
-        glfwWindow = GLFW.CreateWindow(width - 2, height - 2, "ETS2LA overlay", null, null);
+        windowWidth = width - 2;
+        windowHeight = height - 2;
+        glfwWindow = GLFW.CreateWindow(windowWidth, windowHeight, "ETS2LA overlay", null, null);
         if (glfwWindow.IsNull)
         {
             Logger.Error("Failed to create GLFW window");
@@ -530,7 +968,7 @@ public class OverlayHandler
         }
 
         # if WINDOWS
-        GLFW.SetWindowPos(glfwWindow, 1, 1);
+        GLFW.HideWindow(glfwWindow);
         # endif
 
         return true;
