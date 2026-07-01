@@ -505,9 +505,12 @@ public class OverlayHandler
         GLFW.Init();
         GLFW.WindowHint(GLFW.GLFW_CONTEXT_VERSION_MAJOR, 3);
         GLFW.WindowHint(GLFW.GLFW_CONTEXT_VERSION_MINOR, 2);
+#if !WINDOWS
         GLFW.WindowHint(GLFW.GLFW_OPENGL_PROFILE, GLFW.GLFW_OPENGL_CORE_PROFILE);  // 3.2+ only
+#endif
 
         GLFW.WindowHint(GLFW.GLFW_TRANSPARENT_FRAMEBUFFER, 1);  // Transparent
+        GLFW.WindowHint(GLFW.GLFW_ALPHA_BITS, 8);
         GLFW.WindowHint(GLFW.GLFW_DECORATED, 0);                // No window decorations
         GLFW.WindowHint(GLFW.GLFW_FLOATING, 1);                 // Always on top
         GLFW.WindowHint(GLFW.GLFW_FOCUSED, 0);                  // Start unfocused
